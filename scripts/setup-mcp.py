@@ -1,4 +1,4 @@
-"""Install the locked Playwright package and add missing Codex MCP settings."""
+"""Install the locked shared npm toolchain inside this repository."""
 
 import fcntl
 import hashlib
@@ -7,17 +7,10 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tempfile
 
-try:
-    import tomllib
-except ModuleNotFoundError:
-    sys.exit("Select Python 3.11 or newer in the Cloud runtime.")
-
-ROOT = Path(__file__).resolve().parents[1]
-TOOLCHAIN = ROOT / "toolchain"
+TOOLCHAIN = Path(__file__).resolve().parents[1] / "toolchain"
+NPM_CACHE = TOOLCHAIN / ".npm-cache"
 PLAYWRIGHT_BIN = TOOLCHAIN / "node_modules/.bin/playwright-mcp"
-CONTEXT7_URL = "https://mcp.context7.com/mcp"
 
 
 def compatible_install(command, expected_packages):
@@ -40,93 +33,46 @@ def compatible_install(command, expected_packages):
         return False
 
 
-def ensure_playwright(expected_packages, lock_contents):
+def ensure_playwright(expected_packages, fingerprint):
     marker = TOOLCHAIN / "node_modules/.cloud-lock-sha256"
-    fingerprint = hashlib.sha256(lock_contents).hexdigest()
     if (
         marker.is_file()
         and marker.read_text() == fingerprint
         and compatible_install(str(PLAYWRIGHT_BIN), expected_packages)
     ):
+        print("Reused npm packages from the lockfile.")
         return
     subprocess.run(
-        ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"],
+        [
+            "npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund",
+            "--cache", str(NPM_CACHE),
+        ],
         cwd=TOOLCHAIN,
         check=True,
     )
     if not compatible_install(str(PLAYWRIGHT_BIN), expected_packages):
         sys.exit("The installed Playwright packages do not match the lockfile.")
     marker.write_text(fingerprint)
-
-
-def setup(config, chromium):
-    original = config.read_text() if config.exists() else ""
-    servers = tomllib.loads(original).get("mcp_servers", {})
-    lock_contents = (TOOLCHAIN / "package-lock.json").read_bytes()
-    expected_packages = {
-        name.removeprefix("node_modules/"): package["version"]
-        for name, package in json.loads(lock_contents)["packages"].items()
-        if name
-    }
-    args = ["--headless", "--isolated", "--executable-path", chromium]
-    playwright = servers.get("playwright")
-    context7 = servers.get("context7")
-    if playwright is not None and (
-        playwright.get("enabled") is False
-        or playwright.get("args") != args
-        or (
-            playwright.get("command") != str(PLAYWRIGHT_BIN)
-            and not compatible_install(playwright.get("command"), expected_packages)
-        )
-    ):
-        sys.exit("Existing playwright configuration differs. Review it before retrying.")
-    if context7 is not None and (
-        context7.get("enabled") is False or context7.get("url") != CONTEXT7_URL
-    ):
-        sys.exit("Existing context7 configuration differs. Review it before retrying.")
-
-    additions = []
-    if playwright is None:
-        additions.append(
-            "[mcp_servers.playwright]\n"
-            f"command = {json.dumps(str(PLAYWRIGHT_BIN), ensure_ascii=False)}\n"
-            f"args = {json.dumps(args, ensure_ascii=False)}\n"
-        )
-    if context7 is None:
-        additions.append(f'[mcp_servers.context7]\nurl = "{CONTEXT7_URL}"\n')
-
-    updated = original + "\n\n" + "\n".join(additions) if additions else original
-    # Validate before installing or writing, including unusual inline TOML tables.
-    tomllib.loads(updated)
-    if playwright is None or playwright.get("command") == str(PLAYWRIGHT_BIN):
-        ensure_playwright(expected_packages, lock_contents)
-
-    if additions:
-        with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=config.parent, delete=False
-        ) as draft:
-            temporary = Path(draft.name)
-            try:
-                draft.write(updated)
-                draft.close()
-                if (config.read_text() if config.exists() else "") != original:
-                    sys.exit("Codex configuration changed during setup. Run setup again.")
-                temporary.replace(config)
-            finally:
-                temporary.unlink(missing_ok=True)
-        print("Added missing MCP settings to", config)
-    else:
-        print("Reused existing MCP settings in", config)
+    print("Installed npm packages from the lockfile.")
 
 
 def main():
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
-    codex_home.mkdir(parents=True, exist_ok=True)
-    config = (codex_home / "config.toml").resolve()
-    with (codex_home / ".test-chat-setup.lock").open("a") as lock:
+    NPM_CACHE.mkdir(exist_ok=True)
+    with (NPM_CACHE / "setup.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        setup(config, sys.argv[1])
+        manifest = (TOOLCHAIN / "package.json").read_bytes()
+        lock_contents = (TOOLCHAIN / "package-lock.json").read_bytes()
+        fingerprint = hashlib.sha256(manifest + b"\0" + lock_contents).hexdigest()
+        expected_packages = {
+            name.removeprefix("node_modules/"): package["version"]
+            for name, package in json.loads(lock_contents)["packages"].items()
+            if name
+        }
+        ensure_playwright(expected_packages, fingerprint)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Shared npm setup failed: {error}")

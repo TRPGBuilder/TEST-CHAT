@@ -1,0 +1,8 @@
+[mcp_servers.playwright]
+command = "bash"
+args = ["scripts/run-playwright-mcp.sh"]
+# Codex resolves project config paths relative to the .codex directory.
+cwd = ".."
+
+[mcp_servers.context7]
+url = "https://mcp.context7.com/mcp"

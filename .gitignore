@@ -1,3 +1,5 @@
 /.venv/
 /toolchain/node_modules/
 /.playwright-mcp/
+/toolchain/.npm-cache/
+/toolchain/.playwright-state/
